@@ -31,7 +31,7 @@ import { generateRoomId, generateRoomCode } from "./utils";
 import * as mockFirestore from "./firestore-mock";
 
 let useMock = false;
-const MAX_ROOM_PLAYERS = 25;
+const MAX_ROOM_PLAYERS = 30;
 
 // Room Operations
 export async function createRoom(
@@ -50,7 +50,8 @@ export async function createRoom(
       status: "waiting",
       currentQuestionIndex: 0,
       questionStartedAt: null,
-      questionTimeLimitSec: 25,
+      questionTimeLimitSec: 12,
+      currentQuestionAnsweredBy: [],
       questions,
       players: [],
     };
@@ -95,6 +96,7 @@ export async function startGame(roomId: string): Promise<void> {
       status: "playing",
       currentQuestionIndex: 0,
       questionStartedAt: Date.now(),
+      currentQuestionAnsweredBy: [],
     });
   } catch (error) {
     useMock = true;
@@ -102,24 +104,41 @@ export async function startGame(roomId: string): Promise<void> {
   }
 }
 
-export async function nextQuestion(roomId: string): Promise<void> {
+export async function nextQuestion(
+  roomId: string,
+  expectedQuestionIndex?: number,
+): Promise<void> {
   try {
     if (useMock) return mockFirestore.nextQuestion(roomId);
-    const room = await getRoom(roomId);
-    if (!room) return;
+    await runTransaction(db, async (tx) => {
+      const roomRef = doc(db, "rooms", roomId);
+      const roomSnap = await tx.get(roomRef);
+      if (!roomSnap.exists()) return;
 
-    const nextIndex = room.currentQuestionIndex + 1;
-    if (nextIndex < room.questions.length) {
-      await updateDoc(doc(db, "rooms", roomId), {
-        currentQuestionIndex: nextIndex,
-        questionStartedAt: Date.now(),
-      });
-    } else {
-      await updateDoc(doc(db, "rooms", roomId), {
-        status: "results",
-        questionStartedAt: null,
-      });
-    }
+      const room = roomSnap.data() as Room;
+      if (room.status !== "playing") return;
+      if (
+        typeof expectedQuestionIndex === "number" &&
+        room.currentQuestionIndex !== expectedQuestionIndex
+      ) {
+        return;
+      }
+
+      const nextIndex = room.currentQuestionIndex + 1;
+      if (nextIndex < room.questions.length) {
+        tx.update(roomRef, {
+          currentQuestionIndex: nextIndex,
+          questionStartedAt: Date.now(),
+          currentQuestionAnsweredBy: [],
+        });
+      } else {
+        tx.update(roomRef, {
+          status: "results",
+          questionStartedAt: null,
+          currentQuestionAnsweredBy: [],
+        });
+      }
+    });
   } catch (error) {
     useMock = true;
     return mockFirestore.nextQuestion(roomId);
@@ -176,7 +195,7 @@ export async function addPlayer(
       const alreadyJoined = playerIds.includes(userId);
 
       if (!alreadyJoined && playerIds.length >= MAX_ROOM_PLAYERS) {
-        throw new Error("Room is full. Maximum is 25 participants.");
+        throw new Error("Room is full. Maximum is 30 participants.");
       }
 
       tx.set(userRef, user);
@@ -187,7 +206,7 @@ export async function addPlayer(
   } catch (error) {
     if (
       error instanceof Error &&
-      /maximum is 25 participants|Room not found/i.test(error.message)
+      /maximum is 30 participants|Room not found/i.test(error.message)
     ) {
       throw error;
     }
@@ -233,12 +252,27 @@ export async function submitAnswer(
 ): Promise<void> {
   try {
     if (useMock) return mockFirestore.submitAnswer(userId, questionId, answer);
-    const user = await getPlayer(userId);
-    if (!user) return;
+    await runTransaction(db, async (tx) => {
+      const userRef = doc(db, "users", userId);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) return;
 
-    const userRef = doc(db, "users", userId);
-    await updateDoc(userRef, {
-      [`answers.${questionId}`]: answer,
+      const user = userSnap.data() as User;
+      const roomRef = doc(db, "rooms", user.roomId);
+      const roomSnap = await tx.get(roomRef);
+
+      tx.update(userRef, {
+        [`answers.${questionId}`]: answer,
+      });
+
+      if (!roomSnap.exists()) return;
+      const room = roomSnap.data() as Room;
+      const currentQuestion = room.questions[room.currentQuestionIndex];
+      if (room.status === "playing" && currentQuestion?.id === questionId) {
+        tx.update(roomRef, {
+          currentQuestionAnsweredBy: arrayUnion(userId),
+        });
+      }
     });
 
     // Save answer record
@@ -380,6 +414,7 @@ export async function clearRoomSessionData(roomId: string): Promise<void> {
       status: "closed",
       players: [],
       questionStartedAt: null,
+      currentQuestionAnsweredBy: [],
     });
 
     await batch.commit();

@@ -31,6 +31,7 @@ export interface Room {
   currentQuestionIndex: number;
   questionStartedAt: number | null;
   questionTimeLimitSec: number;
+  currentQuestionAnsweredBy: string[];
   questions: Question[];
   players: string[];
 }

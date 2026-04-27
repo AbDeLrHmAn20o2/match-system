@@ -22,7 +22,7 @@ const listeners = {
   roomPlayers: new Map<string, ((players: User[]) => void)[]>(),
 };
 
-const MAX_ROOM_PLAYERS = 25;
+const MAX_ROOM_PLAYERS = 30;
 
 // Room Operations
 export async function createRoom(
@@ -40,7 +40,8 @@ export async function createRoom(
     status: "waiting",
     currentQuestionIndex: 0,
     questionStartedAt: null,
-    questionTimeLimitSec: 25,
+    questionTimeLimitSec: 12,
+    currentQuestionAnsweredBy: [],
     questions,
     players: [],
   };
@@ -72,6 +73,7 @@ export async function startGame(roomId: string): Promise<void> {
     room.status = "playing";
     room.currentQuestionIndex = 0;
     room.questionStartedAt = Date.now();
+    room.currentQuestionAnsweredBy = [];
     mockDatabase.rooms.set(roomId, room);
     notifyRoomListeners(roomId, room);
   }
@@ -85,9 +87,11 @@ export async function nextQuestion(roomId: string): Promise<void> {
   if (nextIndex < room.questions.length) {
     room.currentQuestionIndex = nextIndex;
     room.questionStartedAt = Date.now();
+    room.currentQuestionAnsweredBy = [];
   } else {
     room.status = "results";
     room.questionStartedAt = null;
+    room.currentQuestionAnsweredBy = [];
   }
   mockDatabase.rooms.set(roomId, room);
   notifyRoomListeners(roomId, room);
@@ -139,7 +143,7 @@ export async function addPlayer(
     !room.players.includes(userId) &&
     room.players.length >= MAX_ROOM_PLAYERS
   ) {
-    throw new Error("Room is full. Maximum is 25 participants.");
+    throw new Error("Room is full. Maximum is 30 participants.");
   }
 
   const user: User = {
@@ -201,6 +205,18 @@ export async function submitAnswer(
 
   user.answers[questionId] = answer;
   mockDatabase.users.set(userId, user);
+
+  const room = mockDatabase.rooms.get(user.roomId);
+  if (room) {
+    const currentQuestion = room.questions[room.currentQuestionIndex];
+    if (room.status === "playing" && currentQuestion?.id === questionId) {
+      const answered = new Set(room.currentQuestionAnsweredBy || []);
+      answered.add(userId);
+      room.currentQuestionAnsweredBy = [...answered];
+      mockDatabase.rooms.set(room.id, room);
+      notifyRoomListeners(room.id, room);
+    }
+  }
 
   if (listeners.users.has(userId)) {
     listeners.users.get(userId)!.forEach((cb) => cb(user));
@@ -299,6 +315,7 @@ export async function clearRoomSessionData(roomId: string): Promise<void> {
     room.status = "closed";
     room.players = [];
     room.questionStartedAt = null;
+    room.currentQuestionAnsweredBy = [];
     mockDatabase.rooms.set(roomId, room);
   }
 

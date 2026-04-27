@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { useParams, useRouter, useSearchParams } from 'next/navigation';
-import { subscribeToPlayer, subscribeToRoom, submitAnswer } from '@/lib/firestore';
+import { nextQuestion, subscribeToPlayer, subscribeToRoom, submitAnswer } from '@/lib/firestore';
 import { Room, User } from '@/lib/types';
 import Link from 'next/link';
 import { Loader, Volume2, VolumeX } from 'lucide-react';
@@ -22,6 +22,7 @@ export default function RoomPage() {
   const [timeLeft, setTimeLeft] = useState(0);
   const [muted, setMuted] = useState(false);
   const previousQuestionRef = useRef<number>(-1);
+  const advancedQuestionRef = useRef<string | null>(null);
 
   useEffect(() => {
     const roomScopedKey = `hml-user-${roomId}`;
@@ -96,6 +97,25 @@ export default function RoomPage() {
       }
     }
   }, [room, muted]);
+
+  useEffect(() => {
+    if (!room || room.status !== 'playing') return;
+    if (room.players.length === 0) return;
+
+    const key = `${room.id}-${room.currentQuestionIndex}`;
+    if (advancedQuestionRef.current !== key) {
+      advancedQuestionRef.current = null;
+    }
+
+    const answeredCount = room.currentQuestionAnsweredBy?.length || 0;
+    const everyoneAnswered = answeredCount >= room.players.length;
+    if (!everyoneAnswered || advancedQuestionRef.current === key) return;
+
+    advancedQuestionRef.current = key;
+    void nextQuestion(room.id, room.currentQuestionIndex).catch((error) => {
+      console.error('Client-side fast advance failed:', error);
+    });
+  }, [room]);
 
   const handleSubmit = async () => {
     if (!room || !player || !selectedAnswer.trim()) return;

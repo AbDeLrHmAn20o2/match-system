@@ -63,22 +63,19 @@ export default function HostDashboardPage() {
       const currentQuestion = room.questions[room.currentQuestionIndex];
       if (!currentQuestion || players.length === 0) return;
 
-      const answeredCount = players.filter((p) => {
-        const ans = p.answers[currentQuestion.id];
-        return ans !== undefined && ans !== null;
-      }).length;
+      const answeredCount = room.currentQuestionAnsweredBy?.length || 0;
 
-      const everyoneAnswered = answeredCount === players.length;
+      const everyoneAnswered = answeredCount >= players.length;
       const timeoutReached = remaining === 0;
       if ((!everyoneAnswered && !timeoutReached) || advancedQuestionRef.current === key) return;
 
       advancedQuestionRef.current = key;
       try {
-        await nextQuestion(room.id);
+        await nextQuestion(room.id, room.currentQuestionIndex);
       } catch (error) {
         console.error('Early advance failed:', error);
       }
-    }, 500);
+    }, 250);
 
     return () => clearInterval(timer);
   }, [room, players]);
@@ -128,7 +125,7 @@ export default function HostDashboardPage() {
           <p className="text-xs tracking-[0.22em] text-blue-700 uppercase">Host Console</p>
           <h1 className="mt-2 text-4xl font-black">Live Room {room.id}</h1>
           <p className="mt-2 text-slate-700">
-            Question flow is fully automatic. Each question moves forward when its timer expires.
+            Question flow is fully automatic. It advances instantly when all players answer, or by timer fallback.
           </p>
         </div>
 

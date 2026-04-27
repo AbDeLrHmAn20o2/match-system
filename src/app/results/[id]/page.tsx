@@ -26,7 +26,6 @@ type GroupBucket = {
 };
 
 const pairSymbols = ['🌟', '🔥', '🧩', '🎯', '🎵', '🪄', '💫', '🎉', '⚡', '🌙', '🛸', '🦋', '🍀', '🧠', '💎'];
-const MIN_GROUP_COUNT = 4;
 const MAX_GROUP_SIZE = 6;
 
 type AnalysisResult = Awaited<ReturnType<typeof analyzeCompatibility>>;
@@ -186,52 +185,26 @@ function buildHeuristicAnalysis(a: User, b: User, questions: Room['questions']):
 function buildGroupMap(
   players: User[],
   analysisByPair: Map<string, AnalysisResult>,
-  minGroups: number,
   maxGroupSize: number,
 ): Map<string, string> {
   const result = new Map<string, string>();
   if (players.length === 0) return result;
 
-  const groupCount = Math.min(
-    players.length,
-    Math.max(minGroups, Math.ceil(players.length / maxGroupSize)),
-  );
   const ids = players.map((p) => p.id);
   const scoreBetween = (a: string, b: string) => {
     if (a === b) return 100;
     return analysisByPair.get(getPairKey(a, b))?.score ?? 0;
   };
 
-  const avgSimilarity = (id: string) => {
-    if (players.length <= 1) return 100;
-    const total = ids.reduce((acc, other) => (other === id ? acc : acc + scoreBetween(id, other)), 0);
-    return total / (players.length - 1);
+  const unassigned = new Set(ids);
+  const groups: string[][] = [];
+
+  const avgSimilarityToAllUnassigned = (id: string) => {
+    const others = [...unassigned].filter((otherId) => otherId !== id);
+    if (others.length === 0) return 100;
+    const total = others.reduce((acc, otherId) => acc + scoreBetween(id, otherId), 0);
+    return total / others.length;
   };
-
-  const seeds: string[] = [];
-  const firstSeed = [...ids].sort((a, b) => avgSimilarity(b) - avgSimilarity(a))[0];
-  seeds.push(firstSeed);
-
-  while (seeds.length < groupCount) {
-    const remaining = ids.filter((id) => !seeds.includes(id));
-    if (remaining.length === 0) break;
-
-    let candidate = remaining[0];
-    let candidateDistance = -1;
-    remaining.forEach((id) => {
-      const minDistance = Math.min(...seeds.map((seedId) => 100 - scoreBetween(id, seedId)));
-      if (minDistance > candidateDistance) {
-        candidateDistance = minDistance;
-        candidate = id;
-      }
-    });
-
-    seeds.push(candidate);
-  }
-
-  // Initialize each group with one seed so every group starts around a distinct style.
-  const groups: string[][] = seeds.map((seed) => [seed]);
-  const remainingIds = ids.filter((id) => !seeds.includes(id));
 
   const avgSimilarityToGroup = (id: string, group: string[]) => {
     if (group.length === 0) return 0;
@@ -239,30 +212,33 @@ function buildGroupMap(
     return total / group.length;
   };
 
-  remainingIds.forEach((id) => {
-    let bestGroupIdx = -1;
-    let bestSimilarity = -1;
+  while (unassigned.size > 0) {
+    const seed = [...unassigned].sort(
+      (a, b) => avgSimilarityToAllUnassigned(b) - avgSimilarityToAllUnassigned(a),
+    )[0];
 
-    for (let idx = 0; idx < groups.length; idx += 1) {
-      if (groups[idx].length >= maxGroupSize) continue;
-      const similarity = avgSimilarityToGroup(id, groups[idx]);
-      if (similarity > bestSimilarity) {
-        bestSimilarity = similarity;
-        bestGroupIdx = idx;
-      }
+    const group: string[] = [seed];
+    unassigned.delete(seed);
+
+    while (group.length < maxGroupSize && unassigned.size > 0) {
+      const bestCandidate = [...unassigned]
+        .map((candidateId) => ({
+          candidateId,
+          score: avgSimilarityToGroup(candidateId, group),
+        }))
+        .sort((a, b) => b.score - a.score)[0];
+
+      if (!bestCandidate) break;
+
+      // Keep cohesion strong; if no one is similar enough, start a new group.
+      if (bestCandidate.score < 45) break;
+
+      group.push(bestCandidate.candidateId);
+      unassigned.delete(bestCandidate.candidateId);
     }
 
-    if (bestGroupIdx >= 0) {
-      groups[bestGroupIdx].push(id);
-      return;
-    }
-
-    // Safety fallback: if all groups are full (should not happen), put into the smallest group.
-    const smallestGroupIdx = groups
-      .map((group, index) => ({ index, size: group.length }))
-      .sort((a, b) => a.size - b.size)[0]?.index;
-    if (smallestGroupIdx !== undefined) groups[smallestGroupIdx].push(id);
-  });
+    groups.push(group);
+  }
 
   groups.forEach((group, idx) => {
     const groupLabel = String.fromCharCode(65 + idx);
@@ -394,7 +370,7 @@ export default function ResultsPage() {
           });
         }
 
-        const groupMap = buildGroupMap(players, analysisByPair, MIN_GROUP_COUNT, MAX_GROUP_SIZE);
+        const groupMap = buildGroupMap(players, analysisByPair, MAX_GROUP_SIZE);
         const roomPairs: Pairing[] = [];
         let symbolIndex = 0;
 
